@@ -1,16 +1,17 @@
 # Clase 5 · Pipeline del servicio de Pagos (un pipeline por servicio).
 #
-#   compilar-y-probar → imagen (GHCR) → smoke-test de la imagen publicada
+#   compilar-y-probar → imagen (GHCR) → smoke-test de la imagen publicada → desplegar (Blue-Green)
 #                                                      └─ si algo falla → alerta (abre un issue)
 #
-# Corre en cada push a main que toque Pagos, sus pruebas o este archivo, y con el botón «Run workflow».
+# Corre en cada push a tarea2 que toque Pagos, sus pruebas o este archivo, y con el botón «Run workflow».
 # La imagen queda en ghcr.io/<su-usuario>/pagos-grpc con dos etiquetas: el commit (7 caracteres) y latest.
+# La etiqueta estable apunta a la última versión que se desplegó bien.
 # No necesita secretos propios: GitHub entrega GITHUB_TOKEN a cada ejecución, con los permisos que pide cada job.
 name: pagos
 
 on:
   push:
-    branches: [main]
+    branches: [tarea2]
     paths:
       - "PaymentService.gRPC/**"
       - "Pruebas/**"
@@ -22,6 +23,10 @@ on:
         description: "Simular una versión que no arranca sana (para ver la alerta)"
         type: boolean
         default: false
+      tasa_fallas:
+        description: "Proporción de solicitudes que fallan en la versión nueva (0 a 1)"
+        type: string
+        default: "0"
 
 permissions:
   contents: read            # por defecto, cada job solo puede leer el código
@@ -65,14 +70,21 @@ jobs:
           echo "version=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           echo "Imagen: ghcr.io/$DUENO/pagos-grpc:${GITHUB_SHA::7}"
 
-      # TODO 1 · Iniciar sesión en ghcr.io y publicar la imagen de PaymentService.gRPC.
-      #   - docker/login-action@v4 con registry ghcr.io, username ${{ github.actor }} y password ${{ secrets.GITHUB_TOKEN }}
-      #   - docker/build-push-action@v7 con context PaymentService.gRPC, push true y DOS etiquetas:
-      #       ${{ steps.nombre.outputs.imagen }}:${{ steps.nombre.outputs.version }}   y   ...:latest
-      - name: "TODO 1 pendiente"
-        run: |
-          echo "::error title=TODO 1 pendiente::Agregue el inicio de sesión en ghcr.io y la publicación de la imagen."
-          exit 1
+      - name: Iniciar sesión en GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publicar la imagen
+        uses: docker/build-push-action@v7
+        with:
+          context: PaymentService.gRPC
+          push: true
+          tags: |
+            ${{ steps.nombre.outputs.imagen }}:${{ steps.nombre.outputs.version }}
+            ${{ steps.nombre.outputs.imagen }}:latest
 
   smoke-test:
     needs: imagen
@@ -88,25 +100,83 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # TODO 2 · Smoke test de la imagen PUBLICADA (no del código): ¿arranca y es la versión correcta?
-      #   - docker run -d con el puerto 5004, APP_VERSION=<versión> y Simulacion__SaludRota=${{ inputs.salud_rota || false }}
-      #   - esperar hasta 20 s a que http://localhost:5004/health responda 200 (curl -fsS en un ciclo)
-      #   - comprobar que /version devuelve la versión de esta ejecución; si no, mostrar docker logs y exit 1
-      - name: "TODO 2 pendiente"
+      - name: Smoke test de la imagen publicada
+        env:
+          IMAGEN: ${{ needs.imagen.outputs.imagen }}
+          VERSION: ${{ needs.imagen.outputs.version }}
+          SALUD_ROTA: ${{ inputs.salud_rota || false }}
         run: |
-          echo "::error title=TODO 2 pendiente::Agregue el smoke test de la imagen publicada."
-          exit 1
+          docker run -d --name pagos-smoke -p 5004:5004             -e APP_VERSION="$VERSION" -e Simulacion__SaludRota="$SALUD_ROTA" "$IMAGEN:$VERSION"
+
+          fallar() {
+            echo "::error title=Smoke test::$1"
+            docker logs pagos-smoke
+            exit 1
+          }
+
+          limite=$((SECONDS + 20))
+          until curl -fsS --max-time 2 http://localhost:5004/health; do
+            [ "$SECONDS" -lt "$limite" ] || fallar "/health no respondió 200 en 20 s"
+            sleep 1
+          done
+
+          respuesta=$(curl -fsS --max-time 2 http://localhost:5004/version) || fallar "/version no respondió"
+          publicada=$(echo "$respuesta" | jq -r .version)
+          [ "$publicada" = "$VERSION" ] || fallar "/version devolvió '$publicada', se esperaba '$VERSION'"
+          echo "Smoke test OK: versión $publicada"
+
+  desplegar:
+    needs: [imagen, smoke-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write       # mover la etiqueta estable
+    env:
+      IMAGEN: ${{ needs.imagen.outputs.imagen }}
+      VERSION: ${{ needs.imagen.outputs.version }}
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v5
+
+      - name: Iniciar sesión en GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Levantar la versión estable
+        shell: pwsh
+        run: |
+          docker pull -q "$($env:IMAGEN):estable"
+          if ($LASTEXITCODE -ne 0) {
+              Write-Host "No existe la etiqueta estable: es el primer despliegue"
+              exit 0
+          }
+          ./Despliegue/Desplegar-BlueGreen.ps1 -Imagen "$($env:IMAGEN):estable" -Version estable
+
+      - name: Blue-Green de la versión nueva
+        shell: pwsh
+        env:
+          TASA_FALLAS: ${{ inputs.tasa_fallas || '0' }}
+        run: ./Despliegue/Desplegar-BlueGreen.ps1 -Imagen "$($env:IMAGEN):$($env:VERSION)" -TasaFallas $env:TASA_FALLAS
+
+      - name: Promover a estable        # solo corre si el Blue-Green salió bien
+        run: |
+          docker tag "$IMAGEN:$VERSION" "$IMAGEN:estable"
+          docker push "$IMAGEN:estable"
+          echo "Versión estable: $VERSION"
 
   alerta:
-    needs: [compilar-y-probar, imagen, smoke-test]
+    needs: [compilar-y-probar, imagen, smoke-test, desplegar]
     if: failure()           # solo corre si alguno de los jobs anteriores falló
     runs-on: ubuntu-latest
     permissions:
       issues: write         # abrir un issue en este repositorio
     steps:
-      # TODO 3 · Alerta de despliegue: abrir un issue con el enlace a la ejecución que falló.
-      #   - gh issue create --repo ${{ github.repository }} con título «ALERTA: falló el pipeline de Pagos (<versión>)»
-      #     y en el cuerpo el enlace ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      #   - gh necesita la variable GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: "TODO 3 pendiente"
-        run: echo "::warning title=TODO 3 pendiente::Algo falló y nadie fue avisado. Agregue la alerta."
+      - name: Abrir un issue de alerta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EJECUCION: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY"             --title "ALERTA: falló el pipeline de Pagos (${GITHUB_SHA::7})"             --body "Revise la ejecución que falló: $EJECUCION"
