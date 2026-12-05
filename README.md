@@ -27,7 +27,7 @@ Para levantar todo el sistema: en `Infrastructure`, `docker compose up -d --buil
 
 | Archivo | Qué hace |
 |---|---|
-| `.github/workflows/pagos.yml` | Pipeline de Pagos: prueba, publica la imagen en `ghcr.io/<usuario>/pagos-grpc`, hace el smoke test de la imagen y abre un issue de alerta si algo falla |
+| `.github/workflows/pagos.yml` | Pipeline de Pagos: prueba, publica la imagen en `ghcr.io/<usuario>/pagos-grpc`, hace el smoke test de la imagen, la despliega con Blue-Green y abre un issue de alerta si algo falla |
 | `Despliegue/Desplegar-BlueGreen.ps1` | Despliega una imagen en la copia inactiva (azul o verde), la prueba, cambia el tráfico y hace rollback si los errores pasan del 5 % |
 | `Despliegue/Probar-Trafico.ps1` | Tráfico continuo por el enrutador: cuenta cuántas solicitudes fallan durante el cambio |
 | `Despliegue/Revertir.ps1` | Rollback manual a la otra copia, si está sana |
@@ -39,6 +39,69 @@ docker build -t ecommerce-grpc/pagos:v1 PaymentService.gRPC
 ```
 
 Puertos: enrutador 5004 (HTTP) y 7004 (gRPC) · azul 5014 · verde 5024.
+
+## Despliegue de Pagos
+
+### Integrantes
+
+- Hubert Hernández ([@huberthg](https://github.com/huberthg))
+- _Pendiente: resto del grupo_
+
+### Jobs del pipeline
+
+```mermaid
+flowchart LR
+    A[compilar-y-probar] --> B[imagen] --> C[smoke-test] --> D[desplegar]
+    A & B & C & D -. si alguno falla .-> E[alerta: abre un issue]
+```
+
+El job `desplegar` levanta en el runner la versión `estable`, despliega la del commit a su lado y, solo si sale bien, la promueve a `estable`.
+
+### Blue-Green
+
+```mermaid
+flowchart LR
+    Cliente --> R["enrutador nginx<br/>5004 HTTP · 7004 gRPC"]
+    R -- tráfico activo --> Azul["azul (puerto 5014)<br/>versión estable"]
+    R -. cambio tras salud y smoke test .-> Verde["verde (puerto 5024)<br/>versión nueva"]
+```
+
+La versión nueva arranca en la copia inactiva y se prueba ahí. Después el enrutador cambia el tráfico y se miden 40 solicitudes: con más de 5 % de errores, el tráfico vuelve solo a la copia anterior.
+
+### Etiquetas de la imagen `ghcr.io/huberthg/pagos-grpc`
+
+| Etiqueta | Qué significa |
+|---|---|
+| Commit (7 caracteres, p. ej. `4175bc7`) | La imagen construida a partir de ese commit. Es la que se despliega |
+| `latest` | La última imagen publicada, aunque después haya fallado. No se despliega |
+| `estable` | La última versión que pasó el despliegue Blue-Green. Es la referencia para el siguiente |
+
+### Revertir a mano
+
+En una máquina con el Blue-Green levantado, desde la raíz del repositorio (PowerShell 7):
+
+```powershell
+.\Despliegue\Revertir.ps1
+```
+
+El script comprueba que `/health` de la otra copia responda 200 y le devuelve el tráfico. Es inmediato porque la versión anterior sigue encendida.
+
+### Ejecuciones de evidencia
+
+| # | Escenario | Resultado | Ejecución |
+|---|---|---|---|
+| E1 | `push` | Primer despliegue OK, estable `4175bc7` | [Ver](https://github.com/huberthg/MicroserviciosII_Clase5_Tarea2/actions/runs/47486180954) |
+| E2 | Run workflow sin opciones | Estable en azul y despliegue OK en verde | [Ver](https://github.com/huberthg/MicroserviciosII_Clase5_Tarea2/actions/runs/47486425818) |
+| E3 | `tasa_fallas = 0.4` | Rollback automático, sin promover, con issue | [Ver](https://github.com/huberthg/MicroserviciosII_Clase5_Tarea2/actions/runs/47486590489) |
+| E4 | `salud_rota` marcado | Falla `smoke-test`, no se despliega, con issue | [Ver](https://github.com/huberthg/MicroserviciosII_Clase5_Tarea2/actions/runs/47486796814) |
+
+### Tráfico durante el cambio
+
+_Pendiente: captura de `Probar-Trafico.ps1` con `fallidas: 0`._
+
+### Equivalencias en AWS ECS
+
+En ECS con despliegue Blue-Green, el **enrutador** nginx se reemplaza por un Application Load Balancer con dos *target groups* (azul y verde), cuyas reglas deciden cuál recibe el tráfico. El **smoke test directo** corresponde a un *test listener* que expone solo la versión nueva, validada por un *lifecycle hook* (una función Lambda) antes de pasar el tráfico real. La **ventana de métricas** equivale al *bake time* vigilado por alarmas de CloudWatch (por ejemplo, la tasa de respuestas 5xx). El **rollback** lo hace el propio despliegue (ECS o AWS CodeDeploy): si falla un hook o se dispara una alarma, devuelve el tráfico al *target group* anterior, que sigue encendido.
 
 ---
 
