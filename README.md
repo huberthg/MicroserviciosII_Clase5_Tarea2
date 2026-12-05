@@ -97,7 +97,9 @@ El script comprueba que `/health` de la otra copia responda 200 y le devuelve el
 
 ### Tráfico durante el cambio
 
-_Pendiente: captura de `Probar-Trafico.ps1` con `fallidas: 0`._
+Prueba local: `Probar-Trafico.ps1` envía solicitudes mientras se despliega la `v2`. El tráfico pasa de azul a verde sin perder ninguna.
+
+![Probar-Trafico.ps1: cambio de azul v1 a verde v2 con fallidas: 0](Despliegue/evidencia-trafico.png)
 
 ### Equivalencias en AWS ECS
 
