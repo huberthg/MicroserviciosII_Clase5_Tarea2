@@ -111,7 +111,8 @@ jobs:
           VERSION: ${{ needs.imagen.outputs.version }}
           SALUD_ROTA: ${{ inputs.salud_rota || false }}
         run: |
-          docker run -d --name pagos-smoke -p 5004:5004             -e APP_VERSION="$VERSION" -e Simulacion__SaludRota="$SALUD_ROTA" "$IMAGEN:$VERSION"
+          docker run -d --name pagos-smoke -p 5004:5004 \
+            -e APP_VERSION="$VERSION" -e Simulacion__SaludRota="$SALUD_ROTA" "$IMAGEN:$VERSION"
 
           fallar() {
             echo "::error title=Smoke test::$1"
@@ -184,4 +185,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EJECUCION: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          gh issue create --repo "$GITHUB_REPOSITORY"             --title "ALERTA: falló el pipeline de Pagos (${GITHUB_SHA::7})"             --body "Revise la ejecución que falló: $EJECUCION"
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "ALERTA: falló el pipeline de Pagos (${GITHUB_SHA::7})" \
+            --body "Revise la ejecución que falló: $EJECUCION"
