@@ -45,7 +45,8 @@ Puertos: enrutador 5004 (HTTP) y 7004 (gRPC) · azul 5014 · verde 5024.
 ### Integrantes
 
 - Hubert Hernández ([@huberthg](https://github.com/huberthg))
-- _Pendiente: resto del grupo_
+- Minor Eduardo Quesada Grosso ([@minorUCR](https://github.com/minorUCR))
+- William _(pendiente: apellidos y usuario de GitHub)_
 
 ### Jobs del pipeline
 
