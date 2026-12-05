@@ -1,4 +1,5 @@
-# ECommerceGRPC · repositorio base del curso (Asincrónico 3 y Clase 5)
+#Tarea 2
+# ECommerceGRPC · repositorio base del curso (Asincrónico 3 y Clase 5) 
 
 Microservicios Resilientes con .NET Core y AWS, Nivel 2 (CPIC, 2026). Es el sistema de la Clase 4 ya resuelto: gateway REST con JWT, servicios gRPC, mensajería con SNS y SQS (LocalStack), Polly y la saga del pedido.
 
